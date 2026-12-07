@@ -1,6 +1,17 @@
 # Stock comparison
 
-Reference binary on Lustre is Connectome Host 0.27.1. Its terminal renderer is OpenTUI 0.2.16 (65ea483d87cf043dbc367065f285e222875b149d). Each run starts independent disposable residents with equivalent recipes, local data directories and dynamically allocated loopback ports. Both terminals use identical raw input bytes, dimensions and truecolor capability.
+The reference is the exact `@animalabs/connectome-host` version in `upstream/package.json`. The npm lockfile fixes its renderer and transitive dependencies. The flake also pins Bun and the Python PTY tooling. Each run starts independent disposable residents with equivalent recipes, local data directories and dynamically allocated loopback ports. Both terminals use identical raw input bytes, dimensions and truecolor capability.
+
+Run `nix flake check -L --no-update-lock-file` from the repository root for a fresh paired comparison plus the client-specific Ctrl+C and Ctrl+D detach tests. Each detach test closes the terminal during a streamed turn, reattaches from another directory, checks the stored reply and sends a follow-up. Ctrl+C also exercises an unsent draft.
+
+Dependabot checks for new stock host releases weekly. To try a candidate by hand, update the exact npm dependency and lockfile, then run the flake check.
+
+```sh
+(cd verify/upstream && npm install --package-lock-only --ignore-scripts --save-exact "@animalabs/connectome-host@$VERSION")
+nix flake check -L --no-update-lock-file
+```
+
+Review the upstream UI and command changes since the previous pin. Add checkpoints for new behaviors, update the client for changed behaviors, and document any deliberate difference in this suite. Once the comparison passes, bump the client version in `Cargo.toml` and `Cargo.lock` and tag the TUI release. The package catalog can then advance its TUI release pin independently.
 
 From the client checkout with pyte and websocket-client installed, run
 

@@ -1,0 +1,7 @@
+{
+  "name": "connectome-tui-stock-fixture",
+  "private": true,
+  "dependencies": {
+    "@animalabs/connectome-host": "0.27.1"
+  }
+}

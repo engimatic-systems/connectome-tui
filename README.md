@@ -1,6 +1,12 @@
 # connectome-tui
 
-Attach to a running Connectome Host 0.27.1 resident from any terminal.
+Attach to a running Connectome resident from any terminal. On x86_64 Linux, run the released client with Nix.
+
+```sh
+nix run github:engimatic-systems/connectome-tui/v0.1.0 -- ws://127.0.0.1:7340/ws
+```
+
+To build from source with Cargo, run
 
 ```sh
 cargo build --locked --release
@@ -11,16 +17,12 @@ With no argument, the client reads `CONNECTOME_WS`, defaulting to the Lustre loo
 
 Enter sends. Alt+Enter and Ctrl+J insert a newline. Paste uses bracketed paste when supported by the terminal. Ctrl+V toggles verbosity, Esc interrupts the turn, and the mouse wheel or Page Up/Down scrolls. Ctrl+C detaches immediately, even with an unsent draft. Ctrl+D also detaches when the composer is empty. The upstream `/quit` and `/q` commands shut down the resident.
 
-## Verify with a disposable resident
-
-Use the packaged host's `recipes/mock-test.json` in a fresh directory. Set `modules.webui.port` to an unused loopback port, and set `agent.mock` to `{"streamChunkSize":2,"streamChunkDelayMs":100}`. Start it there with `DATA_DIR=./data connectome-host recipe.json --headless`. In another terminal, run the following from this repository.
+## Check compatibility
 
 ```sh
-python -m venv /tmp/connectome-verify
-/tmp/connectome-verify/bin/pip install pyte websocket-client
-/tmp/connectome-verify/bin/python verify/resume.py target/release/connectome-tui ws://127.0.0.1:17342/ws
+nix flake check --no-update-lock-file --print-build-logs
 ```
 
-The test submits three prompts, detaches while text is streaming, checks terminal restoration, reopens from another directory, and counts the stored messages and displayed reply.
+The flake supplies Bun, the pinned stock host, both terminal clients and the Python PTY driver. The check starts disposable residents with the mock provider, compares terminal cells and command effects, and exercises detach and resume during streaming. It runs on x86_64 Linux and needs only loopback networking.
 
-Run the same disposable test with `--ctrl-c` to check detaching mid-reply and leaving an unsent draft.
+The upstream version and update procedure live in [the parity suite](verify/README.md). Consumers can pin a TUI release using the flake's default package.

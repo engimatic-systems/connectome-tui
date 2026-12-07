@@ -48,9 +48,18 @@ def compare(file):
         r=rust[label]
         assert s["cursor"]==r["cursor"] and s["size"]==r["size"],label
         for i,(x,y) in enumerate(zip(s["rows"],r["rows"],strict=True)):
-            if equivalent_row(x,label,"stock",i)!=equivalent_row(y,label,"rust",i):
-                differences.append((label,i+1))
-    if differences:raise AssertionError(f"unmatched checkpoint/rows: {differences}")
+            stock_row = equivalent_row(x, label, "stock", i)
+            rust_row = equivalent_row(y, label, "rust", i)
+            if stock_row != rust_row:
+                if isinstance(stock_row, list) and isinstance(rust_row, list):
+                    for column, (a, b) in enumerate(zip(stock_row, rust_row, strict=True), start=1):
+                        if a != b:
+                            differences.append(f"{label} row {i+1} col {column}: stock {a!r}, rust {b!r}")
+                            break
+                else:
+                    differences.append(f"{label} row {i+1}: stock {stock_row!r}, rust {rust_row!r}")
+    if differences:
+        raise AssertionError("\n".join(differences))
     print(f"{Path(file).name}: {len(stock)} paired checkpoints passed (glyphs, style, cursor).")
 
 

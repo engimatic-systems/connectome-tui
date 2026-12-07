@@ -1,0 +1,8 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /verify/upstream
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: "@animalabs/connectome-host"
