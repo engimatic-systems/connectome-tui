@@ -1,4 +1,4 @@
-"""Usage: python resume.py CLIENT ENDPOINT [--live]. Never sends a shutdown request."""
+"""Usage: python resume.py CLIENT ENDPOINT [--live] [--ctrl-c]. Never sends a shutdown request."""
 import json
 import os
 from pathlib import Path
@@ -37,12 +37,12 @@ def finished(ws):
     receive(ws, lambda f: f["type"] == "trace" and f["event"]["type"] == "inference:completed")
 
 
-def run(client, url, live):
+def run(client, url, live, ctrl_c=False):
     def pid():
         return subprocess.check_output(["systemctl", "show", "connectome.service", "--value", "-p", "MainPID"], text=True).strip() if live else None
 
     def detach(t):
-        t.send(b"\x04")
+        t.send(b"\x03" if ctrl_c else b"\x04")
         assert t.process.wait(timeout=6) == 0
         assert termios.tcgetattr(t.slave) == t.original, "terminal flags changed after detach"
 
@@ -102,7 +102,19 @@ def run(client, url, live):
                 else:
                     t.wait(lambda s: reply["text"] in s)
                 report["turns"].append(dict(user=user["text"], user_id=user["id"], assistant=reply["text"], assistant_id=reply["id"], stored_at_ms=reply["timestamp"]))
+            if ctrl_c:
+                draft = f"Unsent draft {tag}"
+                t.send(draft)
+                t.wait(lambda s: draft in s)
             detach(t)
+            if ctrl_c:
+                fresh = websocket.create_connection(url, timeout=10)
+                try:
+                    history = welcome(fresh)
+                    assert history["session"]["id"] == session
+                    assert all(draft not in row["text"] for row in history["messages"])
+                finally:
+                    fresh.close()
         finally:
             t.close()
             ws.close()
@@ -113,4 +125,4 @@ def run(client, url, live):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], sys.argv[2], "--live" in sys.argv[3:])
+    run(sys.argv[1], sys.argv[2], "--live" in sys.argv[3:], "--ctrl-c" in sys.argv[3:])

@@ -9,7 +9,7 @@ cargo run --locked --release -- ws://127.0.0.1:7340/ws
 
 With no argument, the client reads `CONNECTOME_WS`, defaulting to the Lustre loopback endpoint above. The host owns the session and history. The client rebuilds its transcript from the host on attachment or reconnection. It never retries submitted messages.
 
-Enter sends. Alt+Enter and Ctrl+J insert a newline. Paste uses bracketed paste when supported by the terminal. Ctrl+V toggles verbosity, Esc interrupts the turn, and the mouse wheel or Page Up/Down scrolls. Ctrl+D with an empty composer detaches. The upstream `/quit` and `/q` commands shut down the resident.
+Enter sends. Alt+Enter and Ctrl+J insert a newline. Paste uses bracketed paste when supported by the terminal. Ctrl+V toggles verbosity, Esc interrupts the turn, and the mouse wheel or Page Up/Down scrolls. Ctrl+C detaches immediately, even with an unsent draft. Ctrl+D also detaches when the composer is empty. The upstream `/quit` and `/q` commands shut down the resident.
 
 ## Verify with a disposable resident
 
@@ -22,3 +22,5 @@ python -m venv /tmp/connectome-verify
 ```
 
 The test submits three prompts, detaches while text is streaming, checks terminal restoration, reopens from another directory, and counts the stored messages and displayed reply.
+
+Run the same disposable test with `--ctrl-c` to check detaching mid-reply and leaving an unsent draft.

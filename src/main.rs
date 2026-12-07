@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => env::var("CONNECTOME_WS").unwrap_or_else(|_| "ws://127.0.0.1:7340/ws".into()),
         Some("--help" | "-h") => {
             println!(
-                "Usage: connectome-tui [ws://HOST:PORT/ws]\nDefaults to CONNECTOME_WS or ws://127.0.0.1:7340/ws. Ctrl+D with an empty composer detaches."
+                "Usage: connectome-tui [ws://HOST:PORT/ws]\nDefaults to CONNECTOME_WS or ws://127.0.0.1:7340/ws. Ctrl+C detaches. Ctrl+D also detaches with an empty composer."
             );
             return Ok(());
         }
@@ -122,6 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 let ctrl = k.modifiers.contains(M::CONTROL);
                 match k.code {
+                    K::Char('c') if ctrl => break,
                     K::Char('d') if ctrl && chat.editor.text.is_empty() => break,
                     K::Char('v') if ctrl => {
                         chat.verbose = !chat.verbose;
@@ -135,9 +136,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                     K::Char('b') if ctrl => chat.background_turn(),
-                    K::Char('c') if ctrl => {
-                        chat.send(json!({"type":"command","command":"/quit"}));
-                    }
                     K::Char('j') if ctrl => chat.editor.insert("\n"),
                     K::Enter if k.modifiers.contains(M::ALT) => chat.editor.insert("\n"),
                     K::Enter => chat.submit(),
