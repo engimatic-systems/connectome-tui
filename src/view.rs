@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Position, Rect},
     style::{Color, Style},
     text::Line,
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -74,31 +74,81 @@ pub fn draw(f: &mut Frame, chat: &Chat) -> Viewport {
         height: h,
         ..
     } = f.area();
+    let base = Color::Rgb(255, 255, 255);
+    f.buffer_mut().set_style(Rect::new(0, 0, w, h), base);
     let height = h.saturating_sub(2);
-    let area = Rect::new(0, 0, w, height);
-    let mut lines = Vec::new();
-    for row in &chat.rows {
-        let fg = if row.undone { DIM } else { row.color };
-        let mut chunks = row.text.split('\n');
-        if let Some(head) = chunks.next() {
-            let first = if row.undone {
-                format!("(undone) {head}")
+
+    let logical: Vec<_> = chat
+        .rows
+        .iter()
+        .map(|row| {
+            let color = if row.undone { DIM } else { row.color };
+            let text = if row.undone {
+                format!("(undone) {}", row.text)
             } else {
-                head.into()
+                row.text.clone()
             };
-            lines.push(Line::styled(first, fg));
-        }
-        lines.extend(chunks.map(|s| Line::styled(s, fg)));
+            (text, color)
+        })
+        .collect();
+    let layout = |columns| {
+        logical
+            .iter()
+            .flat_map(|(text, color)| {
+                text.split('\n').flat_map(move |s| {
+                    crate::wrap::rows(s, columns)
+                        .into_iter()
+                        .map(move |part| Line::styled(part, *color))
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut lines = layout(w);
+    let scroll_bar = lines.len() > height as usize && w > 1;
+    let columns = w.saturating_sub(u16::from(scroll_bar));
+
+    if scroll_bar && chat.narrow_viewport {
+        lines = layout(columns);
     }
-    let p = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let bottom = p.line_count(w).saturating_sub(height as usize);
+    let bottom = lines.len().saturating_sub(height as usize);
     let top = chat.scroll.unwrap_or(bottom).min(bottom);
-    f.render_widget(p.scroll((top.min(u16::MAX as usize) as u16, 0)), area);
+    f.render_widget(
+        Paragraph::new(
+            lines
+                .into_iter()
+                .skip(top)
+                .take(height as usize)
+                .collect::<Vec<_>>(),
+        ),
+        Rect::new(0, 0, columns, height),
+    );
+    if scroll_bar && height > 0 && w > 0 {
+        let track = usize::from(height) * 2;
+        let viewport = if chat.resized { height as usize } else { 1 };
+        let thumb = (track * viewport / (bottom + viewport)).max(1);
+        let start = (top * (track - thumb) + bottom / 2) / bottom.max(1);
+        for y in 0..height {
+            let half = 2 * usize::from(y);
+            let filled = |n| n >= start && n < start + thumb;
+            let symbol = match (filled(half), filled(half + 1)) {
+                (true, true) => "█",
+                (true, false) => "▀",
+                (false, true) => "▄",
+                _ => " ",
+            };
+            let cell = &mut f.buffer_mut()[(w - 1, y)];
+            cell.set_symbol(symbol).set_bg(Color::Rgb(37, 37, 39));
+            if symbol != " " {
+                cell.set_fg(Color::Rgb(154, 158, 163));
+            }
+        }
+    }
     let right = meter(chat);
     let right_w = right.width().min(w.saturating_sub(2) as usize) as u16;
     let status_y = h.saturating_sub(2);
     let left = match chat.phase.as_str() {
         "idle" => "[✓ idle]".into(),
+        "background" => "[↓ background Esc:stop]".into(),
         "error" => "[✗ error]".into(),
         "thinking" | "tools" | "command" => {
             let mark = ["·", ".", "o", "O"][chat.chunks % 4];
@@ -135,7 +185,7 @@ pub fn draw(f: &mut Frame, chat: &Chat) -> Viewport {
         left
     };
     f.render_widget(
-        Paragraph::new(left).style(GRAY),
+        Paragraph::new(Line::styled(left, GRAY)),
         Rect::new(1, status_y, w.saturating_sub(2), 1),
     );
     f.render_widget(
@@ -149,33 +199,32 @@ pub fn draw(f: &mut Frame, chat: &Chat) -> Viewport {
     let input_w = w.saturating_sub(1).max(1);
     let prefix = &chat.editor.text[..chat.editor.cursor];
     let current = prefix.rsplit('\n').next().unwrap_or("");
-    let cursor = current.width();
     let line = chat.editor.text[prefix.len() - current.len()..]
         .split('\n')
         .next()
         .unwrap_or("");
-    let wanted = (cursor / input_w as usize) * input_w as usize;
-    let mut offset = 0;
-    let visible: String = line
-        .chars()
-        .skip_while(|c| {
-            if offset >= wanted {
-                return false;
-            }
-            offset += unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0);
-            true
-        })
-        .collect();
+    let mut remaining = current.len();
+    let mut visible = "";
+    let mut cursor = 0;
+    for visual in crate::wrap::rows(line, input_w) {
+        visible = visual;
+        if remaining < visual.len() {
+            cursor = visual[..remaining].width();
+            break;
+        }
+        remaining -= visual.len();
+        cursor = visual.width();
+    }
     let (text, fg) = if chat.editor.text.is_empty() {
         (
             "Type a message or /help — Alt+Enter for newline",
             Color::Rgb(102, 102, 102),
         )
     } else {
-        (visible.as_str(), Color::White)
+        (visible, base)
     };
     f.render_widget(
-        Paragraph::new(text).style(Style::default().fg(fg)),
+        Paragraph::new(Line::styled(text, Style::default().fg(fg))),
         Rect::new(1, h.saturating_sub(1), w.saturating_sub(1), 1),
     );
     f.set_cursor_position(Position::new(

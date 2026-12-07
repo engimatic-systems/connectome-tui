@@ -35,6 +35,7 @@ pub struct Row {
     pub undone: bool,
     record: Option<(u64, String)>,
     transient: bool,
+    exposed_by_undo: bool,
 }
 
 #[derive(Default)]
@@ -48,6 +49,11 @@ pub struct Chat {
     pub ready: bool,
     pub quitting: bool,
     pub verbose: bool,
+    pub resized: bool,
+    pub narrow_viewport: bool,
+    pub interrupting: bool,
+    background: bool,
+    unseen: Vec<Row>,
     pub scroll: Option<usize>,
     pub usage: Value,
     pub context: u64,
@@ -80,6 +86,31 @@ impl Chat {
             color,
             ..Row::default()
         });
+    }
+    pub fn background_turn(&mut self) {
+        if self.phase == "thinking" && !self.background {
+            self.background = true;
+            self.phase = "background".into();
+            self.line(
+                "  (researcher moved to background — result will appear when done)",
+                CYAN,
+            );
+        } else {
+            self.line("  (nothing to background)", DIM);
+        }
+    }
+    pub fn prune(&mut self) {
+        const LIMIT: usize = 2000;
+        let drop = self.rows.len().saturating_sub(LIMIT);
+        if drop > 0 {
+            self.rows.drain(..drop);
+            self.scroll = self.scroll.map(|n| n.saturating_sub(drop));
+            self.stream = self
+                .stream
+                .take()
+                .and_then(|(i, k, s)| i.checked_sub(drop).map(|i| (i, k, s)));
+        }
+        self.unseen.drain(..self.unseen.len().saturating_sub(LIMIT));
     }
     pub fn send(&self, frame: Value) -> bool {
         self.ready
@@ -216,11 +247,34 @@ impl Chat {
             }
         }
         if !tools.is_empty() {
-            self.line(format!("[tools] {}", tools.join(", ")), YELLOW);
+            let prefix = if !history && self.phase == "tools" {
+                format!("{} ", stamp())
+            } else {
+                String::new()
+            };
+            self.line(format!("{prefix}[tools] {}", tools.join(", ")), YELLOW);
         }
+        let unseen = !history
+            && (speaker.starts_with("host")
+                || role == "system"
+                || (string(entry, "text").starts_with("[Topic Transition]")
+                    && self
+                        .commands
+                        .values()
+                        .any(|cmd| cmd.split_whitespace().next() == Some("/newtopic")))
+                || (role == "assistant"
+                    && !tools.is_empty()
+                    && (self.phase == "command"
+                        || self
+                            .commands
+                            .values()
+                            .any(|cmd| cmd.starts_with("/puppet ")))));
         for row in &mut self.rows[begin..] {
             row.undone = entry["undone"] == true;
             row.record = Some((index, string(entry, "id").into()));
+        }
+        if unseen {
+            self.unseen.extend(self.rows.drain(begin..));
         }
     }
 
@@ -230,11 +284,14 @@ impl Chat {
                 let switching = self.ready && self.session != string(&f["session"], "id");
                 let refresh = self.ready;
                 self.ready = true;
+                self.background = false;
                 self.rows.clear();
+                self.narrow_viewport = false;
+                self.unseen.clear();
                 self.last_index = None;
                 self.stream = None;
                 self.hidden_stream = false;
-                self.scroll = None;
+                self.scroll = refresh.then_some(0);
                 self.agent = string(&f["agents"][0], "name").into();
                 self.session = string(&f["session"], "id").into();
                 self.branch = string(&f["branch"], "id").into();
@@ -280,6 +337,7 @@ impl Chat {
                     self.line(answer, GRAY);
                 }
                 if switching {
+                    self.usage = Value::Null;
                     self.context = 0;
                     self.line(format!("Session: {}", string(&f["session"], "name")), GRAY);
                 }
@@ -301,6 +359,34 @@ impl Chat {
                     .iter()
                     .filter_map(Value::as_str)
                     .collect();
+                let mut hidden = Vec::new();
+                for mut row in self.unseen.drain(..) {
+                    if row
+                        .record
+                        .as_ref()
+                        .is_some_and(|(_, id)| undone.contains(id.as_str()))
+                    {
+                        row.exposed_by_undo = true;
+                        self.rows.push(row);
+                    } else {
+                        hidden.push(row);
+                    }
+                }
+                self.unseen = hidden;
+                let mut keep = Vec::new();
+                for row in self.rows.drain(..) {
+                    if row.exposed_by_undo
+                        && row
+                            .record
+                            .as_ref()
+                            .is_some_and(|(_, id)| !undone.contains(id.as_str()))
+                    {
+                        self.unseen.push(row);
+                    } else {
+                        keep.push(row);
+                    }
+                }
+                self.rows = keep;
                 for row in &mut self.rows {
                     if let Some((idx, id)) = &row.record
                         && *idx >= f["fromIndex"].as_u64().unwrap_or(0)
@@ -310,6 +396,13 @@ impl Chat {
                 }
             }
             "command-result" => {
+                if self.interrupting
+                    && f["corrId"].is_null()
+                    && f["lines"][0]["text"] == "interrupted"
+                {
+                    self.interrupting = false;
+                    return;
+                }
                 let id = string(&f, "corrId");
                 let cmd = self.commands.get(id).map(String::as_str).unwrap_or("");
                 let clear = cmd == "/clear" || cmd.starts_with("/clear ");
@@ -323,6 +416,7 @@ impl Chat {
                 if clear {
                     self.hidden_stream = self.stream.take().is_some();
                     self.rows.clear();
+                    self.narrow_viewport = false;
                     self.scroll = None;
                 } else {
                     for l in list(&f["lines"]) {
@@ -376,7 +470,7 @@ impl Chat {
                 self.rows.retain(|r| !r.transient);
                 self.hidden_stream = false;
             }
-            "inference:tokens" if !self.hidden_stream => {
+            "inference:tokens" if !self.hidden_stream && !self.background => {
                 let content = string(e, "content");
                 let kind = string(e, "blockType");
                 if self.stream.as_ref().is_none_or(|(_, k, _)| k != kind) {
@@ -415,11 +509,35 @@ impl Chat {
                     .join(", ");
                 self.phase = "tools".into();
             }
-            "tool:completed" if self.verbose => {
-                self.line(format!("  ✓ {}", string(e, "tool")), DIM)
+            "inference:stream_resumed" => {
+                self.tool.clear();
+                self.phase = "thinking".into();
+                self.stream = None;
+            }
+            "tool:started" => {
+                self.tool = string(e, "tool").into();
+                if self.tool == "files:write"
+                    && let Some(path) = e["input"]["filePath"].as_str()
+                {
+                    self.line(format!("  write {path}"), DIM);
+                }
+            }
+            "tool:completed" => {
+                let ms = e["durationMs"].as_f64();
+                if self.verbose || ms.is_some_and(|n| n >= 2000.) {
+                    let elapsed = ms
+                        .map(|n| format!(" ({:.1}s)", n / 1000.))
+                        .unwrap_or_default();
+                    self.line(format!("  ✓ {}{elapsed}", string(e, "tool")), DIM);
+                }
             }
             "tool:failed" => self.line(
-                format!("  ✗ {}: {}", string(e, "tool"), string(e, "error")),
+                format!(
+                    "{} [tool error] {}: {}",
+                    stamp(),
+                    string(e, "tool"),
+                    string(e, "error")
+                ),
                 RED,
             ),
             "inference:completed"
@@ -428,6 +546,7 @@ impl Chat {
             | "inference:failed"
             | "inference:exhausted" => {
                 self.stream = None;
+                self.background = false;
                 self.tool.clear();
                 self.hidden_stream = false;
                 let failure = matches!(
@@ -439,7 +558,16 @@ impl Chat {
                     self.line(format!("{} Error: {}", stamp(), string(e, "error")), RED);
                 }
                 if e["type"] == "inference:aborted" {
-                    self.line(format!("{} (interrupted)", stamp()), YELLOW);
+                    let reason = string(e, "reason");
+                    let reason = if reason.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {reason}")
+                    };
+                    self.line(format!("{} (turn aborted{reason})", stamp()), YELLOW);
+                    for row in &mut self.rows {
+                        row.transient = false;
+                    }
                 }
             }
             _ => {}

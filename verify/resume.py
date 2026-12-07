@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ def welcome(ws):
 
 def entry(ws, role):
     return receive(ws, lambda f: f["type"] == "message-appended"
-                   and f["entry"]["participant"] == role and f["entry"]["text"].strip())["entry"]
+                   and f["entry"]["participant"] == role and (role!="user" or f["entry"].get("speaker")=="you") and f["entry"]["text"].strip())["entry"]
 
 
 def finished(ws):
@@ -46,6 +47,13 @@ def run(client, url, live):
         assert termios.tcgetattr(t.slave) == t.original, "terminal flags changed after detach"
 
     client = str(Path(client).resolve())
+    launch=[client,url]
+    env=dict(os.environ)
+    if live:
+        assert url=="ws://127.0.0.1:7340/ws"
+        assert Path(shutil.which("connectome-tui")).resolve()==Path(client)
+        launch=["connectome-tui"]
+        env.pop("CONNECTOME_WS",None)
     first_pid = pid()
     ws = websocket.create_connection(url, timeout=180)
     start = welcome(ws)
@@ -55,9 +63,9 @@ def run(client, url, live):
                 f"Stream check {tag}. Write exactly twelve numbered short lines about stars, ending with the word COMPLETE on the last line.",
                 f"Follow-up {tag}. Reply with only the word RECEIVED."] if live else
                [f"First {tag}", f"Stream {tag} " + "abcde " * 9 + "end", f"Follow-up {tag}"])
-    report = {"session": session, "pid_before": first_pid, "executable": client, "turns": []}
+    report = {"session": session, "pid_before": first_pid, "executable": client, "command": launch, "turns": []}
     with tempfile.TemporaryDirectory() as other:
-        t = Terminal([client, url], Path.cwd(), os.environ, 140, 70)
+        t = Terminal(launch, Path.cwd(), env, 140, 70)
         try:
             t.wait(lambda s: session in s)
             for i, p in enumerate(prompts):
@@ -72,14 +80,14 @@ def run(client, url, live):
                     t.wait(lambda s: p in s and chunk in s.split(p, 1)[1].split("Ctrl+B")[0])
                     partial = t.text().split(p, 1)[1].split("[…")[0].strip()
                     detach(t)
-                    report.update(pid_after_detach=pid(), partial_screen=partial, detached_at_ms=time.time_ns()//1_000_000)
+                    report.update(detached_at_ms=time.time_ns()//1_000_000, partial_screen=partial, pid_after_detach=pid())
                 reply = entry(ws, "assistant")
                 finished(ws)
                 if i == 1:
                     assert reply["text"].strip() not in partial, "finished reply already visible before detach"
                     assert report["detached_at_ms"] <= reply["timestamp"], "detach happened after commit"
                     t.close()
-                    t = Terminal([client, url], other, os.environ, 140, 70)
+                    t = Terminal(launch, other, env, 140, 70)
                     t.wait(lambda s: session in s and reply["text"] in s)
                     fresh = websocket.create_connection(url, timeout=10)
                     history = welcome(fresh)

@@ -2,6 +2,7 @@ mod chat;
 mod connection;
 mod editor;
 mod view;
+mod wrap;
 
 use chat::{Chat, DIM};
 use crossterm::{
@@ -15,7 +16,11 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use serde_json::json;
-use std::{env, io::stdout, time::Duration};
+use std::{
+    env,
+    io::stdout,
+    time::{Duration, Instant},
+};
 
 struct Restore;
 impl Drop for Restore {
@@ -47,6 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.next().is_some() || !endpoint.starts_with("ws://") {
         return Err("expected a single ws:// endpoint".into());
     }
+    crossterm::style::force_color_output(true);
     enable_raw_mode()?;
     let _restore = Restore;
     execute!(
@@ -64,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         height: 1,
     };
     let mut dirty = true;
+    let mut last_tick = Instant::now();
     loop {
         for update in net.try_iter().take(256) {
             match update {
@@ -81,7 +88,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             dirty = true;
         }
+        if last_tick.elapsed() >= Duration::from_millis(500) {
+            last_tick = Instant::now();
+            if matches!(chat.phase.as_str(), "thinking" | "command" | "tools") {
+                chat.chunks += 1;
+                dirty = true;
+            }
+        }
         if dirty {
+            chat.prune();
             term.draw(|f| viewport = view::draw(f, &chat))?;
             dirty = false;
         }
@@ -90,14 +105,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         dirty = true;
         let scroll = match event::read()? {
-            Event::Resize(_, _) => 0,
+            Event::Resize(_, _) => {
+                chat.resized = true;
+                chat.narrow_viewport = viewport.bottom > 0;
+                0
+            }
             Event::Paste(text) => {
                 chat.editor.paste(&text);
                 0
             }
             Event::Mouse(m) => match m.kind {
-                MouseEventKind::ScrollUp => -3,
-                MouseEventKind::ScrollDown => 3,
+                MouseEventKind::ScrollUp => -1,
+                MouseEventKind::ScrollDown => 1,
                 _ => 0,
             },
             Event::Key(k) if k.kind != KeyEventKind::Release => {
@@ -114,6 +133,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             },
                             DIM,
                         );
+                    }
+                    K::Char('b') if ctrl => chat.background_turn(),
+                    K::Char('c') if ctrl => {
+                        chat.send(json!({"type":"command","command":"/quit"}));
                     }
                     K::Char('j') if ctrl => chat.editor.insert("\n"),
                     K::Enter if k.modifiers.contains(M::ALT) => chat.editor.insert("\n"),
@@ -133,7 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     K::Up => chat.editor.vertical(false),
                     K::Down => chat.editor.vertical(true),
                     K::Esc if !matches!(chat.phase.as_str(), "idle" | "error") => {
-                        chat.send(json!({"type":"interrupt"}));
+                        chat.interrupting = chat.send(json!({"type":"interrupt"}));
                     }
                     _ => {}
                 }
